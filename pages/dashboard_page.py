@@ -126,6 +126,9 @@ ICON_YELLOW_BG = "#3A3114"
 ICON_TEAL = "#5EEAD4"
 ICON_TEAL_BG = "#123B36"
 
+ICON_GOLD = "#F2C879"
+ICON_GOLD_BG = "#3A2F14"
+
 WEEKDAYS_AR = ["الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد"]
 
 
@@ -522,8 +525,11 @@ class DashboardPage(tk.Frame):
     # ------------------------------------------------------------------------
 
     def _build_sidebar(self):
+        # ---------------------------------------------------------------
+        # الشعار (ثابت أعلى السايدبار - لا يتحرك مع السكرول)
+        # ---------------------------------------------------------------
         brand = tk.Frame(self.sidebar, bg=SIDEBAR, height=94)
-        brand.pack(fill="x")
+        brand.pack(fill="x", side="top")
         brand.pack_propagate(False)
 
         logo = tk.Frame(brand, bg=SIDEBAR, width=48, height=48)
@@ -559,10 +565,98 @@ class DashboardPage(tk.Frame):
 
         tk.Frame(
             self.sidebar, bg=SIDEBAR_LINE, height=1
-        ).pack(fill="x", padx=16)
+        ).pack(fill="x", padx=16, side="top")
 
-        nav = tk.Frame(self.sidebar, bg=SIDEBAR)
-        nav.pack(fill="both", expand=True, pady=(6, 0))
+        # ---------------------------------------------------------------
+        # الجزء السفلي الثابت (الحالة + تسجيل الخروج) - يُبنى ويُثبّت
+        # أولاً بحيث تأخذ منطقة السكرول ما تبقى من المساحة بينهما.
+        # ---------------------------------------------------------------
+        bottom = tk.Frame(self.sidebar, bg=SIDEBAR)
+        bottom.pack(fill="x", side="bottom", padx=10, pady=11)
+
+        tk.Frame(
+            bottom, bg=SIDEBAR_LINE, height=1
+        ).pack(fill="x", pady=(0, 9))
+
+        status = tk.Frame(bottom, bg=SIDEBAR_2, height=58)
+        status.pack(fill="x")
+        status.pack_propagate(False)
+
+        tk.Frame(status, bg=GREEN, width=4).pack(side="right", fill="y")
+
+        status_text = tk.Frame(status, bg=SIDEBAR_2)
+        status_text.pack(side="right", fill="both", expand=True, padx=11)
+
+        tk.Label(
+            status_text, text="حالة النظام", font=_font(8),
+            bg=SIDEBAR_2, fg=SIDEBAR_MUTED, anchor="e"
+        ).pack(fill="x", pady=(8, 0))
+
+        tk.Label(
+            status_text, text="● النظام يعمل بشكل طبيعي",
+            font=_font(8, "bold"), bg=SIDEBAR_2,
+            fg="#91D3BD", anchor="e"
+        ).pack(fill="x", pady=(2, 0))
+
+        logout = tk.Button(
+            bottom,
+            text="تسجيل الخروج",
+            command=self.controller.logout,
+            font=_font(9, "bold"),
+            bg=SIDEBAR,
+            fg=SIDEBAR_TEXT,
+            activebackground=SIDEBAR_HOVER,
+            activeforeground=WHITE,
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+            pady=7,
+        )
+        logout.pack(fill="x", pady=(7, 0))
+        _bind_hover(logout, SIDEBAR, SIDEBAR_HOVER)
+
+        # ---------------------------------------------------------------
+        # منطقة التنقل القابلة للسكرول (بين الشعار والجزء السفلي الثابت)
+        # ---------------------------------------------------------------
+        nav_wrapper = tk.Frame(self.sidebar, bg=SIDEBAR)
+        nav_wrapper.pack(fill="both", expand=True, side="top")
+
+        self.side_scrollbar = tk.Scrollbar(
+            nav_wrapper,
+            orient="vertical",
+            width=7,
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            troughcolor=SIDEBAR,
+            activebackground=SIDEBAR_HOVER,
+        )
+        self.side_scrollbar.pack(side="left", fill="y")
+
+        self.side_canvas = tk.Canvas(
+            nav_wrapper, bg=SIDEBAR, highlightthickness=0, bd=0
+        )
+        self.side_canvas.pack(side="right", fill="both", expand=True)
+
+        self.side_canvas.configure(yscrollcommand=self.side_scrollbar.set)
+        self.side_scrollbar.configure(command=self.side_canvas.yview)
+
+        nav = tk.Frame(self.side_canvas, bg=SIDEBAR)
+
+        self._side_window = self.side_canvas.create_window(
+            (0, 0), window=nav, anchor="ne"
+        )
+
+        nav.bind(
+            "<Configure>",
+            lambda e: self.side_canvas.configure(
+                scrollregion=self.side_canvas.bbox("all")
+            ),
+        )
+        self.side_canvas.bind("<Configure>", self._resize_side_frame)
+        self.side_canvas.bind("<Enter>", self._bind_side_mousewheel)
+        self.side_canvas.bind("<Leave>", self._unbind_side_mousewheel)
 
         # الرئيسية
         self._sidebar_section(nav, "الرئيسية")
@@ -650,51 +744,41 @@ class DashboardPage(tk.Frame):
             icon_color=ICON_YELLOW, icon_bg=ICON_YELLOW_BG,
         )
 
-        # الحالة
-        bottom = tk.Frame(self.sidebar, bg=SIDEBAR)
-        bottom.pack(fill="x", side="bottom", padx=10, pady=11)
-
-        tk.Frame(
-            bottom, bg=SIDEBAR_LINE, height=1
-        ).pack(fill="x", pady=(0, 9))
-
-        status = tk.Frame(bottom, bg=SIDEBAR_2, height=58)
-        status.pack(fill="x")
-        status.pack_propagate(False)
-
-        tk.Frame(status, bg=GREEN, width=4).pack(side="right", fill="y")
-
-        status_text = tk.Frame(status, bg=SIDEBAR_2)
-        status_text.pack(side="right", fill="both", expand=True, padx=11)
-
-        tk.Label(
-            status_text, text="حالة النظام", font=_font(8),
-            bg=SIDEBAR_2, fg=SIDEBAR_MUTED, anchor="e"
-        ).pack(fill="x", pady=(8, 0))
-
-        tk.Label(
-            status_text, text="● النظام يعمل بشكل طبيعي",
-            font=_font(8, "bold"), bg=SIDEBAR_2,
-            fg="#91D3BD", anchor="e"
-        ).pack(fill="x", pady=(2, 0))
-
-        logout = tk.Button(
-            bottom,
-            text="تسجيل الخروج",
-            command=self.controller.logout,
-            font=_font(9, "bold"),
-            bg=SIDEBAR,
-            fg=SIDEBAR_TEXT,
-            activebackground=SIDEBAR_HOVER,
-            activeforeground=WHITE,
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
-            cursor="hand2",
-            pady=7,
+        # الإعدادات والترخيص - متاح دائمًا وليس فقط عند قفل النظام
+        self._sidebar_section(nav, "الإعدادات")
+        self._side(
+            nav, "الترخيص / التفعيل", "🔑", self.open_license,
+            icon_color=ICON_GOLD, icon_bg=ICON_GOLD_BG,
         )
-        logout.pack(fill="x", pady=(7, 0))
-        _bind_hover(logout, SIDEBAR, SIDEBAR_HOVER)
+
+        # مساحة سفلية صغيرة داخل منطقة السكرول حتى لا يلتصق آخر عنصر بالحافة
+        tk.Frame(nav, bg=SIDEBAR, height=8).pack(fill="x")
+
+    def _resize_side_frame(self, event):
+        # نبقي عرض الإطار الداخلي مساويًا لعرض الكانفاس الظاهر
+        self.side_canvas.itemconfig(self._side_window, width=event.width)
+        # مع الحفاظ على المحاذاة لليمين (RTL) عبر إعادة ضبط موضع النافذة
+        self.side_canvas.coords(self._side_window, event.width, 0)
+
+    def _bind_side_mousewheel(self, _=None):
+        self.side_canvas.bind_all("<MouseWheel>", self._on_side_mousewheel)
+        self.side_canvas.bind_all("<Button-4>", self._on_side_mousewheel)
+        self.side_canvas.bind_all("<Button-5>", self._on_side_mousewheel)
+
+    def _unbind_side_mousewheel(self, _=None):
+        self.side_canvas.unbind_all("<MouseWheel>")
+        self.side_canvas.unbind_all("<Button-4>")
+        self.side_canvas.unbind_all("<Button-5>")
+
+    def _on_side_mousewheel(self, event):
+        if getattr(event, "num", None) == 4:
+            self.side_canvas.yview_scroll(-3, "units")
+        elif getattr(event, "num", None) == 5:
+            self.side_canvas.yview_scroll(3, "units")
+        else:
+            self.side_canvas.yview_scroll(
+                int(-1 * (event.delta / 120) * 3), "units"
+            )
 
     def _sidebar_section(self, parent, title):
         tk.Label(
@@ -727,7 +811,7 @@ class DashboardPage(tk.Frame):
         license_btn = _button(
             controls,
             "الترخيص",
-            self.controller.show_license_status,
+            self.open_license,
             bg=WHITE,
             fg=TEXT,
             active_bg=BG,
@@ -782,18 +866,24 @@ class DashboardPage(tk.Frame):
                 else RED_LIGHT
             )
 
-        badge = tk.Frame(parent, bg=bg)
+        badge = tk.Frame(parent, bg=bg, cursor="hand2")
         badge.pack(side="left", padx=14, pady=20)
 
-        tk.Label(
+        dot = tk.Label(
             badge, text="●", font=_font(8, "bold"),
             bg=bg, fg=color
-        ).pack(side="right", padx=(8, 2), pady=5)
+        )
+        dot.pack(side="right", padx=(8, 2), pady=5)
 
-        tk.Label(
+        msg = tk.Label(
             badge, text=message, font=_font(8, "bold"),
             bg=bg, fg=color
-        ).pack(side="right", padx=(0, 9), pady=5)
+        )
+        msg.pack(side="right", padx=(0, 9), pady=5)
+
+        # يسمح بالضغط على الشارة نفسها للدخول مباشرة لصفحة الترخيص/التفعيل
+        for widget in (badge, dot, msg):
+            widget.bind("<Button-1>", lambda _e: self.open_license())
 
     # ------------------------------------------------------------------------
     # Scroll
@@ -1456,6 +1546,13 @@ class DashboardPage(tk.Frame):
     def open_transfers(self):
         self.controller.show_frame(TransfersPage)
 
+    def open_license(self):
+        """يفتح شاشة الترخيص/التفعيل مباشرة، بدون الحاجة لانتظار قفل النظام
+        عند انتهاء الفترة التجريبية. يُستخدم هذا من زر الهيدر وأيضًا من داخل
+        القائمة الجانبية وشارة حالة الترخيص، حتى يتمكن المستخدم من إدخال
+        كود التفعيل في أي وقت يريده."""
+        self.controller.show_license_status()
+
     # ------------------------------------------------------------------------
     # Refresh
     # ------------------------------------------------------------------------
@@ -1465,6 +1562,7 @@ class DashboardPage(tk.Frame):
         self._stats = self._get_stats()
 
         self._unbind_mousewheel()
+        self._unbind_side_mousewheel()
 
         for widget in self.winfo_children():
             widget.destroy()
