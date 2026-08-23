@@ -1,3 +1,4 @@
+# pages/dashboard_page.py
 import os
 import sys
 import tkinter as tk
@@ -19,6 +20,11 @@ from pages.supplier_account_page import SupplierAccountPage
 from pages.customer_account_page import CustomerAccountPage
 from pages.expenses_page import ExpensesPage
 from pages.returns_page import ReturnsPage
+
+# استيراد الصفحات الجديدة
+from pages.wastage_page import WastagePage
+from pages.adjustments_page import AdjustmentsPage
+from pages.transfers_page import TransfersPage
 
 from trial import check_trial_status, is_activated
 
@@ -594,6 +600,20 @@ class DashboardPage(tk.Frame):
         self._side(
             nav, "الجرد", "🧮", self.open_inventory,
             icon_color=ICON_YELLOW, icon_bg=ICON_YELLOW_BG,
+        )
+
+        # إضافة الصفحات الجديدة (الهالك، التسوية، التحويل)
+        self._side(
+            nav, "الهالك", "💔", self.open_wastage,
+            icon_color=ICON_RED, icon_bg=ICON_RED_BG,
+        )
+        self._side(
+            nav, "تسوية الكميات", "⚖️", self.open_adjustments,
+            icon_color=ICON_ORANGE, icon_bg=ICON_ORANGE_BG,
+        )
+        self._side(
+            nav, "تحويل لمخزن فرعي", "📦➡️", self.open_transfers,
+            icon_color=ICON_CYAN, icon_bg=ICON_CYAN_BG,
         )
 
         # الحسابات
@@ -1425,6 +1445,16 @@ class DashboardPage(tk.Frame):
 
     def open_returns(self):
         self.controller.show_frame(ReturnsPage)
+
+    # دوال التنقل للصفحات الجديدة
+    def open_wastage(self):
+        self.controller.show_frame(WastagePage)
+
+    def open_adjustments(self):
+        self.controller.show_frame(AdjustmentsPage)
+
+    def open_transfers(self):
+        self.controller.show_frame(TransfersPage)
 
     # ------------------------------------------------------------------------
     # Refresh

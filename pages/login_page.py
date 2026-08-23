@@ -4,7 +4,7 @@ import os
 from config import COLORS, FONT, resource_path
 from widgets import label, entry, button
 from PIL import Image, ImageTk
-from trial import check_trial_status, is_activated, TRIAL_DAYS, MAX_ITEMS_TRIAL, MAX_TRANSACTIONS_TRIAL
+from trial import check_trial_status, is_activated, TRIAL_DAYS
 
 try:
     from PIL import Image, ImageTk
@@ -69,33 +69,50 @@ class LoginPage(tk.Frame):
         self.error = tk.Label(form, text="", fg=COLORS["danger"], bg="white", font=(FONT, 11))
         self.error.pack(anchor="e", pady=8)
 
+        # ===== زر واتساب للدعم مباشرة تحت زر تسجيل الدخول =====
+        support_frame = tk.Frame(form, bg="white")
+        support_frame.pack(anchor="e", fill="x", pady=(5, 0))
+
+        # أيقونة واتساب (يمكن استخدام صورة، لكننا نستخدم إيموجي مع لون)
+        support_label = tk.Label(
+            support_frame,
+            text="📱 للدعم الفني عبر واتساب: 01553531373",
+            font=(FONT, 12, "bold"),
+            fg="#25D366",
+            bg="white",
+            cursor="hand2"
+        )
+        support_label.pack(anchor="e")
+        support_label.bind("<Button-1>", lambda e: self.open_whatsapp())
+
         self.username_entry.bind("<Return>", lambda e: self.password_entry.focus())
         self.password_entry.bind("<Return>", lambda e: self.login())
 
         # عرض معلومات التجربة في أسفل الصفحة (إذا كانت تجربة)
         self.show_trial_info(right)
 
+    def open_whatsapp(self):
+        """فتح رابط واتساب للدعم."""
+        import webbrowser
+        webbrowser.open("https://wa.me/201553531373")
+
     def show_trial_info(self, parent_frame):
         """عرض معلومات التجربة في أسفل صفحة الدخول"""
         if is_activated():
-            return  # مفعل بالكامل، لا حاجة لعرض معلومات التجربة
+            return
 
         status = check_trial_status()
         if not status.get("valid", False) or status.get("tampered", False):
-            # إذا كانت التجربة غير صالحة أو تم العبث، نعرض رسالة تحذير
             msg = status.get("message", "النسخة التجريبية غير صالحة")
             color = "#EF4444"
         else:
             days_left = status.get("days_left", 0)
-            msg = f"⏳ متبقي {days_left} يوم من أصل {TRIAL_DAYS} أيام"
+            msg = f"⏳ متبقي {days_left} يوم من أصل {TRIAL_DAYS} أيام تجريبية"
             color = "#22C55E" if days_left > 3 else "#F59E0B" if days_left > 1 else "#EF4444"
 
         info_frame = tk.Frame(parent_frame, bg="white")
         info_frame.place(relx=0.5, rely=0.90, anchor="center")
         tk.Label(info_frame, text=msg, font=(FONT, 11), fg=color, bg="white").pack()
-        # عرض الحدود
-        tk.Label(info_frame, text=f"📦 {MAX_ITEMS_TRIAL} صنف  -  {MAX_TRANSACTIONS_TRIAL} معاملة",
-                 font=(FONT, 9), fg="#6B7280", bg="white").pack()
 
     def login(self):
         if self.username_entry.get().strip() == "admin" and self.password_entry.get() == "admin123":

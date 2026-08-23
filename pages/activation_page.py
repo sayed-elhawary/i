@@ -2,18 +2,17 @@
 import tkinter as tk
 import os
 from config import COLORS, FONT, resource_path
-from auth import verify_activation_code, save_activation
+from auth import verify_activation_code, save_activation, check_license_status, is_activated
 from widgets import button, label
 
-# استيراد دوال ومتغيرات التجربة (بدون ACTIVATED_FILE)
+# استيراد دوال التجربة لعرض معلوماتها
 from trial import (
     get_trial_data,
     start_trial,
     check_trial_status,
     MAX_ITEMS_TRIAL,
     MAX_TRANSACTIONS_TRIAL,
-    TRIAL_DAYS,
-    is_activated
+    TRIAL_DAYS
 )
 
 try:
@@ -22,12 +21,12 @@ try:
 except ImportError:
     PIL_AVAILABLE = False
 
-
 class ActivationPage(tk.Frame):
     def __init__(self, parent, controller):
         super().__init__(parent, bg="#F3F4F6")
         self.controller = controller
 
+        # الجزء الأيمن (خلفية داكنة مع الشعار)
         left = tk.Frame(self, bg="#111827")
         left.pack(side="right", fill="both", expand=True)
         center = tk.Frame(left, bg="#111827")
@@ -52,10 +51,10 @@ class ActivationPage(tk.Frame):
         tk.Label(center, text="أدخل رمز التفعيل المقدم من المطور", font=(FONT, 12),
                  fg="#9CA3AF", bg="#111827").pack(pady=6)
 
+        # الجزء الأيسر (نموذج الإدخال)
         right = tk.Frame(self, bg="white")
         right.pack(side="left", fill="both", expand=True)
 
-        # الإطار الخاص بالنموذج
         form = tk.Frame(right, bg="white")
         form.place(relx=0.5, rely=0.45, anchor="center")
 
@@ -83,49 +82,74 @@ class ActivationPage(tk.Frame):
         self.activation_entry.bind("<Return>", lambda e: self.activate())
         self.password_visible = False
 
-        # عرض معلومات النسخة التجريبية في أسفل الصفحة
-        self.show_trial_info(right)
+        # عرض معلومات التجربة أو التفعيل في أسفل الصفحة
+        self.show_info(right)
 
-    def show_trial_info(self, parent_frame):
-        """عرض معلومات التجربة (الأيام المتبقية والحدود)"""
+        # إضافة رقم واتساب الدعم
+        support_frame = tk.Frame(right, bg="white")
+        support_frame.place(relx=0.5, rely=0.97, anchor="center")
+        support_label = tk.Label(
+            support_frame,
+            text="للحصول على رمز التفعيل، تواصل مع الدعم عبر واتساب: 01553531373",
+            font=(FONT, 10),
+            fg="#6B7280",
+            bg="white",
+            cursor="hand2"
+        )
+        support_label.pack()
+        support_label.bind("<Button-1>", lambda e: self.open_whatsapp())
+
+    def open_whatsapp(self):
+        """فتح رابط واتساب للدعم."""
+        import webbrowser
+        webbrowser.open("https://wa.me/201553531373")
+
+    def show_info(self, parent_frame):
+        """عرض معلومات التفعيل أو التجربة في أسفل الصفحة."""
         info_frame = tk.Frame(parent_frame, bg="white")
         info_frame.place(relx=0.5, rely=0.90, anchor="center")
 
-        # إذا كان البرنامج مفعلاً بالكامل
+        # إذا كان البرنامج مفعلاً بالكامل (دائم أو شهري صالح أو تجربة)
         if is_activated():
-            tk.Label(info_frame, text="✅ البرنامج مفعّل بالكامل",
-                     font=(FONT, 12, "bold"), fg="#22C55E", bg="white").pack()
-            return
+            status = check_license_status()
+            if status.get("activated", False):
+                msg = status.get("message", "")
+                color = "#22C55E"
+                tk.Label(info_frame, text=f"✅ {msg}",
+                         font=(FONT, 12, "bold"), fg=color, bg="white").pack()
+                return
 
+        # إذا لم يكن مفعلاً، نعرض حالة التجربة
         status = check_trial_status()
         trial_data = get_trial_data()
 
         if trial_data:
             if status.get("tampered", False):
-                tk.Label(info_frame, text="⚠️ تم اكتشاف تغيير في تاريخ النظام! يرجى التفعيل الدائم.",
+                tk.Label(info_frame, text="⚠️ تم اكتشاف تغيير في تاريخ النظام! يرجى التفعيل.",
                          font=(FONT, 12, "bold"), fg="#EF4444", bg="white").pack()
                 return
 
             if status["valid"]:
                 days_left = status["days_left"]
-                color = "#22C55E" if days_left > 3 else "#F59E0B" if days_left > 1 else "#EF4444"
+                color = "#22C55E" if days_left > 7 else "#F59E0B" if days_left > 3 else "#EF4444"
                 tk.Label(info_frame,
-                         text=f"📅 متبقي {days_left} يوم من أصل {TRIAL_DAYS} أيام",
+                         text=f"📅 متبقي {days_left} يوم من أصل {TRIAL_DAYS} أيام تجريبية",
                          font=(FONT, 12), fg=color, bg="white").pack()
             else:
                 tk.Label(info_frame,
                          text=f"⏰ انتهت النسخة التجريبية",
                          font=(FONT, 12, "bold"), fg="#EF4444", bg="white").pack()
         else:
-            # لم تبدأ التجربة بعد
+            # لم تبدأ التجربة بعد (يجب أن تبدأ تلقائياً)
             tk.Label(info_frame,
-                     text="🔑 لبدء النسخة التجريبية استخدم الرمز: TRIAL10",
+                     text="🔑 سيتم بدء النسخة التجريبية تلقائياً عند أول استخدام",
                      font=(FONT, 11, "bold"), fg="#3B82F6", bg="white").pack()
 
-        # عرض حدود الاستخدام
-        tk.Label(info_frame,
-                 text=f"📦 الحدود: {MAX_ITEMS_TRIAL} صنف  -  {MAX_TRANSACTIONS_TRIAL} معاملة",
-                 font=(FONT, 10), fg="#6B7280", bg="white").pack()
+        # عرض حدود الاستخدام للتجربة (إذا لم يكن مفعلاً)
+        if not is_activated():
+            tk.Label(info_frame,
+                     text=f"📦 حدود التجربة: {MAX_ITEMS_TRIAL} صنف  -  {MAX_TRANSACTIONS_TRIAL} معاملة",
+                     font=(FONT, 10), fg="#6B7280", bg="white").pack()
 
     def toggle_activation_visibility(self):
         if self.password_visible:
@@ -143,21 +167,24 @@ class ActivationPage(tk.Frame):
             self.error.configure(text="❌ الرجاء إدخال رمز التفعيل", fg=COLORS["danger"])
             return
 
-        # معالجة رمز بدء التجربة
-        if code.upper() == "TRIAL10":
-            if start_trial():
-                self.error.configure(text="✅ تم بدء النسخة التجريبية بنجاح!", fg=COLORS["success"])
-                self.controller.after(1000, self.controller.show_login)
-            else:
-                # قد تكون التجربة بدأت مسبقاً
-                self.error.configure(text="⚠️ النسخة التجريبية موجودة بالفعل", fg=COLORS["warning"])
-                self.controller.after(500, self.controller.show_login)
-            return
-
-        # معالجة رمز التفعيل الدائم
-        if verify_activation_code(code):
-            if save_activation(code):
-                self.error.configure(text="✅ تم التفعيل بنجاح!", fg=COLORS["success"])
+        # معالجة رمز التفعيل (شهري أو مدى الحياة)
+        license_type = verify_activation_code(code)
+        if license_type:
+            if save_activation(code, license_type):
+                if license_type == "lifetime":
+                    msg = "✅ تم التفعيل مدى الحياة بنجاح!"
+                else:
+                    msg = "✅ تم التفعيل الشهري بنجاح! (صلاحية 30 يوم)"
+                self.error.configure(text=msg, fg=COLORS["success"])
+                # حذف بيانات التجربة بعد التفعيل
+                import os
+                from config import get_data_folder
+                trial_file = os.path.join(get_data_folder(), "trial_data.enc")
+                if os.path.exists(trial_file):
+                    try:
+                        os.remove(trial_file)
+                    except:
+                        pass
                 self.controller.after(1000, self.controller.show_login)
             else:
                 self.error.configure(text="❌ فشل حفظ رمز التفعيل", fg=COLORS["danger"])

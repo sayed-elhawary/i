@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from config import get_data_folder, get_db_path
 
 # ========== الإعدادات ==========
-TRIAL_DAYS = 10
+TRIAL_DAYS = 30  # 30 يوم تجربة مجانية
 MAX_ITEMS_TRIAL = 50
 MAX_TRANSACTIONS_TRIAL = 100
 
@@ -21,7 +21,7 @@ def get_trial_file():
 def get_last_run_file():
     return os.path.join(get_data_folder(), "last_run.dat")
 
-def get_activated_file():
+def get_activated_file():  # للتجربة القديمة (للتوافق، لكننا لا نستخدمها حالياً)
     return os.path.join(get_data_folder(), "activated.lic")
 
 # ========== دوال التشفير ==========
@@ -104,20 +104,18 @@ def update_last_run_date():
     except:
         return False
 
-# ========== الوظائف الأساسية ==========
-def is_activated():
-    activated_file = get_activated_file()
-    if os.path.exists(activated_file):
-        try:
-            with open(activated_file, 'r') as f:
-                saved_id = f.read().strip()
-                return saved_id == get_machine_id()
-        except:
-            pass
-    return False
+# ========== الوظائف الأساسية للتجربة ==========
 
 def start_trial():
+    """
+    بدء النسخة التجريبية تلقائياً عند أول تشغيل (بدون أي كود).
+    """
+    # إذا كانت بيانات التجربة موجودة، لا نعيد إنشائها
     if get_trial_data() is not None:
+        return False
+    # إذا كان البرنامج مفعلاً (من auth)، لا نبدأ التجربة (لكننا لا نستدعي auth هنا)
+    # نكتفي بالتحقق من وجود ملف التفعيل القديم (اختياري)
+    if os.path.exists(get_activated_file()):
         return False
     trial_data = {
         "machine_id": get_machine_id(),
@@ -130,15 +128,10 @@ def start_trial():
     return False
 
 def check_trial_status():
-    if is_activated():
-        return {
-            "valid": True,
-            "message": "البرنامج مفعل بشكل دائم",
-            "days_left": float('inf'),
-            "is_activated": True,
-            "tampered": False
-        }
-
+    """
+    التحقق من حالة التجربة مع حماية العبث بالتاريخ.
+    لا تستدعي auth حتى لا تحدث حلقة.
+    """
     trial_data = get_trial_data()
     if not trial_data:
         return {
@@ -149,6 +142,7 @@ def check_trial_status():
             "tampered": False
         }
 
+    # التحقق من تطابق الجهاز
     if trial_data.get("machine_id") != get_machine_id():
         return {
             "valid": False,
@@ -158,6 +152,7 @@ def check_trial_status():
             "tampered": True
         }
 
+    # التحقق من العبث بالتاريخ (آخر تشغيل)
     last_run = get_last_run_date()
     current_date = datetime.now()
 
@@ -171,8 +166,10 @@ def check_trial_status():
                 "tampered": True
             }
 
+    # تحديث تاريخ آخر تشغيل
     update_last_run_date()
 
+    # حساب الأيام المستخدمة
     start_date = datetime.fromisoformat(trial_data["start_date"])
     days_used = (current_date - start_date).days
 
@@ -196,6 +193,9 @@ def check_trial_status():
     }
 
 def check_trial_limits():
+    """
+    التحقق من حدود الأصناف والمعاملات في التجربة.
+    """
     try:
         import sqlite3
         conn = sqlite3.connect(get_db_path())
@@ -223,28 +223,32 @@ def check_trial_limits():
 
         return {"allowed": True, "message": "يمكنك الاستمرار"}
 
-    except Exception as e:
+    except Exception:
         return {"allowed": True, "message": "يمكنك الاستمرار"}
 
-def activate_software(activation_code):
-    expected = f"ACTIVATE-{get_machine_id()[:8]}"
-    if activation_code == expected:
-        try:
-            with open(get_activated_file(), 'w') as f:
-                f.write(get_machine_id())
-            # حذف ملفات التجربة
-            for f in [get_trial_file(), get_last_run_file()]:
-                if os.path.exists(f):
-                    os.remove(f)
-            return True
-        except:
-            return False
-    return False
-
 def is_trial_valid():
+    """التحقق من صلاحية التجربة (بدون استدعاء auth)."""
     status = check_trial_status()
     return status.get("valid", False) and not status.get("tampered", False)
 
 def get_trial_days_left():
+    """إرجاع عدد الأيام المتبقية في التجربة."""
     status = check_trial_status()
     return status.get("days_left", 0)
+
+# ============================================================
+# دوال للتوافق مع الإصدارات القديمة (قد لا تستخدم)
+# ============================================================
+
+def is_activated():
+    """تُستخدم للتوافق مع بعض الأماكن، لكننا نفضل استخدام auth.is_activated."""
+    # نتحقق من ملف التفعيل القديم (إذا كان موجوداً)
+    if os.path.exists(get_activated_file()):
+        try:
+            with open(get_activated_file(), 'r') as f:
+                saved_id = f.read().strip()
+                return saved_id == get_machine_id()
+        except:
+            pass
+    # لا نستدعي auth هنا لتجنب الحلقات
+    return False

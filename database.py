@@ -166,6 +166,88 @@ def setup_database():
         )
     """)
 
+    # ===== جدول المخازن الفرعية =====
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS stores (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            description TEXT DEFAULT '',
+            created_at TEXT
+        )
+    """)
+
+    # ===== جدول الهالك =====
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS wastage (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_code TEXT NOT NULL,
+            item_name TEXT NOT NULL,
+            quantity REAL NOT NULL,
+            date TEXT NOT NULL,
+            reason TEXT DEFAULT '',
+            created_at TEXT,
+            FOREIGN KEY (item_code) REFERENCES items(code)
+        )
+    """)
+
+    # ===== جدول تسوية الكميات =====
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS adjustments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_code TEXT NOT NULL,
+            item_name TEXT NOT NULL,
+            old_balance REAL NOT NULL,
+            new_balance REAL NOT NULL,
+            adjustment REAL NOT NULL,
+            reason TEXT NOT NULL,
+            date TEXT NOT NULL,
+            created_at TEXT,
+            FOREIGN KEY (item_code) REFERENCES items(code)
+        )
+    """)
+
+    # ===== جدول تحويلات المخازن الفرعية (معدل) =====
+    # نتحقق أولاً من وجود الجدول القديم (to_store) ونقوم بترقيته إذا لزم الأمر
+    cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='transfers'")
+    if cur.fetchone():
+        # الجدول موجود، نتحقق من الأعمدة
+        existing_transfers = {row[1] for row in cur.execute("PRAGMA table_info(transfers)").fetchall()}
+        if "to_store" in existing_transfers and "store_id" not in existing_transfers:
+            # إضافة عمود store_id
+            cur.execute("ALTER TABLE transfers ADD COLUMN store_id INTEGER REFERENCES stores(id)")
+            # نسخ البيانات من to_store إلى store_id (نبحث عن اسم المخزن)
+            # لكننا سنقوم بإنشاء المخازن من الأسماء الموجودة
+            cur.execute("SELECT DISTINCT to_store FROM transfers WHERE to_store IS NOT NULL AND to_store != ''")
+            store_names = [row[0] for row in cur.fetchall()]
+            for name in store_names:
+                cur.execute("INSERT OR IGNORE INTO stores (name, created_at) VALUES (?, ?)", (name, datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+                cur.execute("SELECT id FROM stores WHERE name = ?", (name,))
+                store_id = cur.fetchone()[0]
+                cur.execute("UPDATE transfers SET store_id = ? WHERE to_store = ?", (store_id, name))
+            # إزالة عمود to_store
+            cur.execute("CREATE TABLE transfers_new AS SELECT id, item_code, item_name, quantity, store_id, date, note, created_at FROM transfers")
+            cur.execute("DROP TABLE transfers")
+            cur.execute("ALTER TABLE transfers_new RENAME TO transfers")
+            # إضافة المفتاح الخارجي
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_transfers_store ON transfers(store_id)")
+    else:
+        # إنشاء الجدول من البداية
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS transfers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_code TEXT NOT NULL,
+                item_name TEXT NOT NULL,
+                quantity REAL NOT NULL,
+                store_id INTEGER NOT NULL,
+                date TEXT NOT NULL,
+                note TEXT DEFAULT '',
+                created_at TEXT,
+                FOREIGN KEY (item_code) REFERENCES items(code),
+                FOREIGN KEY (store_id) REFERENCES stores(id)
+            )
+        """)
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_transfers_store ON transfers(store_id)")
+
     # الفهارس
     cur.execute("CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(created_at)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_transactions_item ON transactions(item_code)")
@@ -176,9 +258,149 @@ def setup_database():
     cur.execute("CREATE INDEX IF NOT EXISTS idx_payments_customer ON customer_payments(customer_code)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(expense_date)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_returns_transaction ON returns(original_transaction_id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_wastage_date ON wastage(date)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_adjustments_date ON adjustments(date)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_transfers_date ON transfers(date)")
+    # فهارس المخازن
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_stores_name ON stores(name)")
 
     conn.commit()
     conn.close()
+
+# =====================================================================
+# دوال المخازن الفرعية
+# =====================================================================
+
+def add_store(name, description=""):
+    conn = db_connect()
+    cur = conn.cursor()
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        cur.execute(
+            "INSERT INTO stores (name, description, created_at) VALUES (?, ?, ?)",
+            (name, description, now)
+        )
+        conn.commit()
+        store_id = cur.lastrowid
+        conn.close()
+        return store_id
+    except sqlite3.IntegrityError:
+        conn.close()
+        return None  # الاسم مكرر
+
+def get_stores():
+    conn = db_connect()
+    cur = conn.cursor()
+    cur.execute("SELECT id, name, description FROM stores ORDER BY name")
+    rows = cur.fetchall()
+    conn.close()
+    return rows
+
+def delete_store(store_id):
+    conn = db_connect()
+    cur = conn.cursor()
+    # التحقق من وجود تحويلات مرتبطة
+    cur.execute("SELECT COUNT(*) FROM transfers WHERE store_id = ?", (store_id,))
+    count = cur.fetchone()[0]
+    if count > 0:
+        conn.close()
+        return False  # لا يمكن الحذف لوجود تحويلات
+    cur.execute("DELETE FROM stores WHERE id = ?", (store_id,))
+    conn.commit()
+    conn.close()
+    return True
+
+# =====================================================================
+# دوال التحويل (معدلة)
+# =====================================================================
+
+def add_transfer(item_code, item_name, quantity, store_id, date, note=""):
+    """
+    تحويل كمية من صنف معين إلى مخزن فرعي (باستخدام store_id) مع خصم الرصيد.
+    """
+    conn = db_connect()
+    cur = conn.cursor()
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    
+    cur.execute(
+        """
+        INSERT INTO transfers (item_code, item_name, quantity, store_id, date, note, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (item_code, item_name, quantity, store_id, date, note, now)
+    )
+    
+    # تحديث الرصيد (نقصان من المخزن الرئيسي)
+    cur.execute(
+        "UPDATE items SET balance = balance - ? WHERE code = ?",
+        (quantity, item_code)
+    )
+    
+    conn.commit()
+    conn.close()
+
+def get_transfers(from_date=None, to_date=None, limit=500):
+    """
+    استرجاع سجل التحويلات مع عرض اسم المخزن بدلاً من المعرف.
+    """
+    conn = db_connect()
+    cur = conn.cursor()
+    query = """
+        SELECT 
+            t.id, 
+            t.item_code, 
+            t.item_name, 
+            t.quantity, 
+            s.name AS store_name, 
+            t.date, 
+            t.note, 
+            t.created_at
+        FROM transfers t
+        INNER JOIN stores s ON t.store_id = s.id
+        WHERE 1=1
+    """
+    params = []
+    if from_date:
+        query += " AND t.date >= ?"
+        params.append(from_date)
+    if to_date:
+        query += " AND t.date <= ?"
+        params.append(to_date)
+    query += " ORDER BY t.date DESC, t.id DESC LIMIT ?"
+    params.append(limit)
+    cur.execute(query, params)
+    rows = cur.fetchall()
+    conn.close()
+    return rows
+
+def delete_transfer(transfer_id):
+    """
+    حذف تحويل وإعادة الكمية إلى المخزن الرئيسي.
+    """
+    conn = db_connect()
+    cur = conn.cursor()
+    
+    # استرجاع الكمية والصنف لإعادة الرصيد
+    cur.execute(
+        "SELECT item_code, quantity FROM transfers WHERE id = ?",
+        (transfer_id,)
+    )
+    row = cur.fetchone()
+    if row:
+        item_code, qty = row
+        # إعادة الرصيد (زيادة)
+        cur.execute(
+            "UPDATE items SET balance = balance + ? WHERE code = ?",
+            (qty, item_code)
+        )
+    
+    cur.execute("DELETE FROM transfers WHERE id = ?", (transfer_id,))
+    conn.commit()
+    conn.close()
+
+# =====================================================================
+# الدوال الأساسية (البحث، المصروفات، المرتجعات، الهالك، التسوية)
+# =====================================================================
 
 def search_items_multi(search_text, limit=8):
     if not search_text:
@@ -237,7 +459,10 @@ def search_customers_multi(search_text, limit=8):
     conn.close()
     return rows
 
+# =====================================================================
 # دوال المصروفات
+# =====================================================================
+
 def add_expense(name, quantity, price, total, expense_date, note=""):
     conn = db_connect()
     cur = conn.cursor()
@@ -297,7 +522,10 @@ def get_expense_total(from_date=None, to_date=None):
     conn.close()
     return total
 
+# =====================================================================
 # دوال المرتجعات
+# =====================================================================
+
 def get_transaction_by_id(transaction_id):
     conn = db_connect()
     cur = conn.cursor()
@@ -481,3 +709,306 @@ def get_customer_returns(customer_code, from_date=None, to_date=None):
     rows = cur.fetchall()
     conn.close()
     return rows
+
+# =====================================================================
+# دوال الهالك (Wastage)
+# =====================================================================
+
+def add_wastage(item_code, item_name, quantity, date, reason=""):
+    """
+    إضافة هالك لصنف معين مع خصم الكمية من الرصيد.
+    """
+    conn = db_connect()
+    cur = conn.cursor()
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    
+    # إدراج سجل الهالك
+    cur.execute(
+        """
+        INSERT INTO wastage (item_code, item_name, quantity, date, reason, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (item_code, item_name, quantity, date, reason, now)
+    )
+    
+    # تحديث الرصيد (نقصان)
+    cur.execute(
+        "UPDATE items SET balance = balance - ? WHERE code = ?",
+        (quantity, item_code)
+    )
+    
+    conn.commit()
+    conn.close()
+
+def get_wastage(from_date=None, to_date=None, limit=500):
+    """
+    استرجاع سجل الهالك مع إمكانية التصفية بالتاريخ.
+    """
+    conn = db_connect()
+    cur = conn.cursor()
+    query = """
+        SELECT id, item_code, item_name, quantity, date, reason, created_at
+        FROM wastage
+        WHERE 1=1
+    """
+    params = []
+    if from_date:
+        query += " AND date >= ?"
+        params.append(from_date)
+    if to_date:
+        query += " AND date <= ?"
+        params.append(to_date)
+    query += " ORDER BY date DESC, id DESC LIMIT ?"
+    params.append(limit)
+    cur.execute(query, params)
+    rows = cur.fetchall()
+    conn.close()
+    return rows
+
+def delete_wastage(wastage_id):
+    """
+    حذف سجل هالك وإعادة الكمية إلى الرصيد.
+    """
+    conn = db_connect()
+    cur = conn.cursor()
+    
+    # استرجاع الكمية والصنف لتحديث الرصيد
+    cur.execute(
+        "SELECT item_code, quantity FROM wastage WHERE id = ?",
+        (wastage_id,)
+    )
+    row = cur.fetchone()
+    if row:
+        item_code, qty = row
+        # إعادة الرصيد (زيادة)
+        cur.execute(
+            "UPDATE items SET balance = balance + ? WHERE code = ?",
+            (qty, item_code)
+        )
+    
+    cur.execute("DELETE FROM wastage WHERE id = ?", (wastage_id,))
+    conn.commit()
+    conn.close()
+
+# =====================================================================
+# دوال تسوية الكميات (Adjustments)
+# =====================================================================
+
+def add_adjustment(item_code, item_name, old_balance, new_balance, reason, date):
+    """
+    تسوية رصيد صنف معين إلى قيمة جديدة.
+    """
+    conn = db_connect()
+    cur = conn.cursor()
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    adjustment = new_balance - old_balance  # الفرق (موجب للزيادة، سالب للنقصان)
+    
+    cur.execute(
+        """
+        INSERT INTO adjustments (item_code, item_name, old_balance, new_balance, adjustment, reason, date, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (item_code, item_name, old_balance, new_balance, adjustment, reason, date, now)
+    )
+    
+    # تحديث الرصيد في جدول items
+    cur.execute(
+        "UPDATE items SET balance = ? WHERE code = ?",
+        (new_balance, item_code)
+    )
+    
+    conn.commit()
+    conn.close()
+
+def get_adjustments(from_date=None, to_date=None, limit=500):
+    """
+    استرجاع سجل التسويات مع إمكانية التصفية بالتاريخ.
+    """
+    conn = db_connect()
+    cur = conn.cursor()
+    query = """
+        SELECT id, item_code, item_name, old_balance, new_balance, adjustment, reason, date, created_at
+        FROM adjustments
+        WHERE 1=1
+    """
+    params = []
+    if from_date:
+        query += " AND date >= ?"
+        params.append(from_date)
+    if to_date:
+        query += " AND date <= ?"
+        params.append(to_date)
+    query += " ORDER BY date DESC, id DESC LIMIT ?"
+    params.append(limit)
+    cur.execute(query, params)
+    rows = cur.fetchall()
+    conn.close()
+    return rows
+
+def delete_adjustment(adjustment_id):
+    """
+    حذف تسوية وإعادة الرصيد إلى القيمة القديمة.
+    """
+    conn = db_connect()
+    cur = conn.cursor()
+    
+    # استرجاع بيانات التسوية لعكس التأثير
+    cur.execute(
+        "SELECT item_code, old_balance FROM adjustments WHERE id = ?",
+        (adjustment_id,)
+    )
+    row = cur.fetchone()
+    if row:
+        item_code, old_balance = row
+        # إعادة الرصيد إلى القيمة القديمة
+        cur.execute(
+            "UPDATE items SET balance = ? WHERE code = ?",
+            (old_balance, item_code)
+        )
+    
+    cur.execute("DELETE FROM adjustments WHERE id = ?", (adjustment_id,))
+    conn.commit()
+    conn.close()
+
+
+# =====================================================================
+# دوال استعلام للهالك والتسوية والتحويل (للاستخدام في الجرد وحركة الأصناف)
+# =====================================================================
+
+def get_wastage_summary(item_code=None):
+    """
+    استرجاع إجمالي الهالك لكل صنف (أو لصنف محدد).
+    """
+    conn = db_connect()
+    cur = conn.cursor()
+    if item_code:
+        cur.execute(
+            "SELECT COALESCE(SUM(quantity), 0) FROM wastage WHERE item_code = ?",
+            (item_code,)
+        )
+    else:
+        cur.execute("SELECT item_code, COALESCE(SUM(quantity), 0) FROM wastage GROUP BY item_code")
+    rows = cur.fetchall()
+    conn.close()
+    return rows
+
+def get_adjustments_summary(item_code=None):
+    """
+    استرجاع صافي التسويات لكل صنف (أو لصنف محدد) - مجموع التعديلات (الفرق).
+    """
+    conn = db_connect()
+    cur = conn.cursor()
+    if item_code:
+        cur.execute(
+            "SELECT COALESCE(SUM(adjustment), 0) FROM adjustments WHERE item_code = ?",
+            (item_code,)
+        )
+    else:
+        cur.execute("SELECT item_code, COALESCE(SUM(adjustment), 0) FROM adjustments GROUP BY item_code")
+    rows = cur.fetchall()
+    conn.close()
+    return rows
+
+def get_transfers_summary(item_code=None):
+    """
+    استرجاع إجمالي الكميات المحولة لكل صنف (أو لصنف محدد) - كلها نقص من المخزون.
+    """
+    conn = db_connect()
+    cur = conn.cursor()
+    if item_code:
+        cur.execute(
+            "SELECT COALESCE(SUM(quantity), 0) FROM transfers WHERE item_code = ?",
+            (item_code,)
+        )
+    else:
+        cur.execute("SELECT item_code, COALESCE(SUM(quantity), 0) FROM transfers GROUP BY item_code")
+    rows = cur.fetchall()
+    conn.close()
+    return rows
+
+def get_item_movement_all(item_code, from_date=None, to_date=None, limit=500):
+    """
+    استرجاع جميع حركات صنف معين من جميع الجداول (المعاملات، المرتجعات، الهالك، التسوية، التحويل).
+    """
+    conn = db_connect()
+    cur = conn.cursor()
+    params = [item_code]
+    date_condition = ""
+    if from_date:
+        date_condition = " AND date >= ?"
+        params.append(from_date)
+    if to_date:
+        date_condition += " AND date <= ?"
+        params.append(to_date)
+
+    # تجميع الحركات
+    movements = []
+
+    # 1. المعاملات (إضافة وصرف)
+    query_trans = f"""
+        SELECT date, transaction_type, quantity, price, 
+               COALESCE(supplier_name, receiver, source, '') as party,
+               'transaction' as src
+        FROM transactions 
+        WHERE item_code = ? {date_condition}
+        ORDER BY date DESC LIMIT {limit}
+    """
+    cur.execute(query_trans, params[:1 + (2 if from_date and to_date else 0)])
+    for row in cur.fetchall():
+        movements.append(row)
+
+    # 2. المرتجعات
+    query_ret = f"""
+        SELECT return_date as date, 
+               CASE WHEN original_transaction_type = 'إضافة' THEN 'مرتجع إضافة' ELSE 'مرتجع صرف' END as type,
+               quantity, price, reason as party,
+               'return' as src
+        FROM returns 
+        WHERE item_code = ? {date_condition}
+        ORDER BY return_date DESC LIMIT {limit}
+    """
+    cur.execute(query_ret, params[:1 + (2 if from_date and to_date else 0)])
+    for row in cur.fetchall():
+        movements.append(row)
+
+    # 3. الهالك
+    query_wast = f"""
+        SELECT date, 'هالك' as type, quantity, 0 as price, reason as party, 'wastage' as src
+        FROM wastage 
+        WHERE item_code = ? {date_condition}
+        ORDER BY date DESC LIMIT {limit}
+    """
+    cur.execute(query_wast, params[:1 + (2 if from_date and to_date else 0)])
+    for row in cur.fetchall():
+        movements.append(row)
+
+    # 4. التسوية
+    query_adj = f"""
+        SELECT date, 'تسوية' as type, adjustment as quantity, 0 as price, reason as party, 'adjustment' as src
+        FROM adjustments 
+        WHERE item_code = ? {date_condition}
+        ORDER BY date DESC LIMIT {limit}
+    """
+    cur.execute(query_adj, params[:1 + (2 if from_date and to_date else 0)])
+    for row in cur.fetchall():
+        movements.append(row)
+
+    # 5. التحويل
+    query_transf = f"""
+        SELECT t.date, 'تحويل لمخزن' as type, t.quantity, 0 as price, 
+               COALESCE(s.name, '') || ' (' || t.note || ')' as party, 
+               'transfer' as src
+        FROM transfers t
+        LEFT JOIN stores s ON t.store_id = s.id
+        WHERE t.item_code = ? {date_condition}
+        ORDER BY t.date DESC LIMIT {limit}
+    """
+    cur.execute(query_transf, params[:1 + (2 if from_date and to_date else 0)])
+    for row in cur.fetchall():
+        movements.append(row)
+
+    conn.close()
+
+    # ترتيب حسب التاريخ تنازلياً
+    movements.sort(key=lambda x: x[0] or '', reverse=True)
+    return movements[:limit]

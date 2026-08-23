@@ -9,7 +9,7 @@ from database import db_connect, search_items_multi
 
 
 class ItemMovementPage(tk.Frame, FilterMixin):
-    ACCENT = COLORS["teal"]
+    ACCENT = COLORS.get("teal", "#3E7F90")
 
     def __init__(self, parent, controller):
         super().__init__(parent, bg=COLORS["bg"])
@@ -17,7 +17,7 @@ class ItemMovementPage(tk.Frame, FilterMixin):
         self.current_item = None
 
         create_header(self, "📈 حركة الصنف", controller.show_dashboard,
-                      subtitle="جميع عمليات الإضافة والصرف والمرتجعات", accent=self.ACCENT)
+                      subtitle="جميع عمليات الإضافة والصرف والمرتجعات والهالك والتسوية والتحويل", accent=self.ACCENT)
 
         scroll = ScrollFrame(self)
         scroll.pack(fill="both", expand=True, padx=15, pady=10)
@@ -50,14 +50,17 @@ class ItemMovementPage(tk.Frame, FilterMixin):
         headings = {"date": "التاريخ", "type": "النوع", "quantity": "الكمية",
                     "price": "السعر", "total": "الإجمالي", "party": "المورد/المستلم/السبب"}
         widths = {"date": 150, "type": 120, "quantity": 90, "price": 100, "total": 110, "party": 200}
-        table_wrap, self.history_tree = build_tree(c, columns, headings, widths, style="Big.Treeview", height=10)
+        table_wrap, self.history_tree = build_tree(c, columns, headings, widths, style="Big.Treeview", height=12)
         table_wrap.pack(fill="both", expand=True, padx=16, pady=(4, 12))
 
-        # تعريف ألوان للأنواع المختلفة
-        self.history_tree.tag_configure("in_row", foreground=COLORS["success_dark"])
-        self.history_tree.tag_configure("out_row", foreground=COLORS["warning_dark"])
-        self.history_tree.tag_configure("return_in_row", foreground=COLORS["danger_dark"])  # مرتجع إضافة (نقص)
-        self.history_tree.tag_configure("return_out_row", foreground=COLORS["purple"])      # مرتجع صرف (زيادة)
+        # ألوان للأنواع المختلفة (استخدام ألوان موجودة في COLORS)
+        self.history_tree.tag_configure("in_row", foreground=COLORS.get("success_dark", "#2F806C"))
+        self.history_tree.tag_configure("out_row", foreground=COLORS.get("warning_dark", "#B87932"))
+        self.history_tree.tag_configure("return_in_row", foreground=COLORS.get("danger_dark", "#B85C5C"))
+        self.history_tree.tag_configure("return_out_row", foreground=COLORS.get("purple", "#695D99"))
+        self.history_tree.tag_configure("adjustment_row", foreground=COLORS.get("orange", "#E67E22"))  # نضيف مفتاح orange
+        self.history_tree.tag_configure("wastage_row", foreground=COLORS.get("red", "#C0392B"))
+        self.history_tree.tag_configure("transfer_row", foreground=COLORS.get("cyan", "#3E7F90"))
 
     def on_show(self):
         if self.current_item:
@@ -75,8 +78,8 @@ class ItemMovementPage(tk.Frame, FilterMixin):
         conn = db_connect()
         cur = conn.cursor()
 
-        # استعلام الحركات الرئيسية (إضافة وصرف)
-        query = """
+        # 1) حركات الإضافة والصرف من transactions
+        query_trans = """
             SELECT date, transaction_type, quantity, price, 
                    COALESCE(supplier_name, receiver, source, '') as party,
                    'transaction' as src
@@ -85,7 +88,7 @@ class ItemMovementPage(tk.Frame, FilterMixin):
         """
         params = [item_code]
 
-        # استعلام المرتجعات
+        # 2) المرتجعات من returns
         query_returns = """
             SELECT return_date, 
                    CASE WHEN original_transaction_type = 'إضافة' THEN 'مرتجع إضافة' ELSE 'مرتجع صرف' END as type,
@@ -96,40 +99,82 @@ class ItemMovementPage(tk.Frame, FilterMixin):
         """
         params_returns = [item_code]
 
+        # 3) الهالك من wastage
+        query_wastage = """
+            SELECT date, 'هالك' as type, quantity, 0 as price, reason as party, 'wastage' as src
+            FROM wastage
+            WHERE item_code = ?
+        """
+        params_wastage = [item_code]
+
+        # 4) التسويات من adjustments
+        query_adjustments = """
+            SELECT date, 'تسوية' as type, adjustment as quantity, 0 as price, reason as party, 'adjustment' as src
+            FROM adjustments
+            WHERE item_code = ?
+        """
+        params_adjustments = [item_code]
+
+        # 5) التحويلات من transfers (مع اسم المخزن)
+        query_transfers = """
+            SELECT t.date, 'تحويل' as type, t.quantity, 0 as price, 
+                   s.name as party, 'transfer' as src
+            FROM transfers t
+            INNER JOIN stores s ON t.store_id = s.id
+            WHERE t.item_code = ?
+        """
+        params_transfers = [item_code]
+
+        # تطبيق الفلترة الزمنية على كل استعلام
         if from_d:
-            query += " AND date(created_at) >= ?"
+            query_trans += " AND date(created_at) >= ?"
             params.append(from_d)
             query_returns += " AND return_date >= ?"
             params_returns.append(from_d)
+            query_wastage += " AND date >= ?"
+            params_wastage.append(from_d)
+            query_adjustments += " AND date >= ?"
+            params_adjustments.append(from_d)
+            query_transfers += " AND t.date >= ?"
+            params_transfers.append(from_d)
+
         if to_d:
-            query += " AND date(created_at) <= ?"
+            query_trans += " AND date(created_at) <= ?"
             params.append(to_d)
             query_returns += " AND return_date <= ?"
             params_returns.append(to_d)
+            query_wastage += " AND date <= ?"
+            params_wastage.append(to_d)
+            query_adjustments += " AND date <= ?"
+            params_adjustments.append(to_d)
+            query_transfers += " AND t.date <= ?"
+            params_transfers.append(to_d)
 
-        query += " ORDER BY date DESC LIMIT 500"
-        query_returns += " ORDER BY return_date DESC LIMIT 500"
-
-        cur.execute(query, params)
-        rows = cur.fetchall()
-
-        cur.execute(query_returns, params_returns)
-        return_rows = cur.fetchall()
-
-        conn.close()
-
-        # دمج الحركات والمرتجعات
+        # تنفيذ الاستعلامات وجمع النتائج
         all_movements = []
 
-        # إضافة الحركات الرئيسية
-        for row in rows:
-            date, ttype, qty, price, party, src = row
-            all_movements.append((date, ttype, qty, price, party, src))
+        # تنفيذ استعلامات
+        cur.execute(query_trans, params)
+        for row in cur.fetchall():
+            all_movements.append(row)
 
-        # إضافة المرتجعات
-        for row in return_rows:
-            date, ttype, qty, price, party, src = row
-            all_movements.append((date, ttype, qty, price, party, src))
+        cur.execute(query_returns, params_returns)
+        for row in cur.fetchall():
+            all_movements.append(row)
+
+        cur.execute(query_wastage, params_wastage)
+        for row in cur.fetchall():
+            all_movements.append(row)
+
+        cur.execute(query_adjustments, params_adjustments)
+        for row in cur.fetchall():
+            all_movements.append(row)
+
+        cur.execute(query_transfers, params_transfers)
+        for row in cur.fetchall():
+            all_movements.append(row)
+
+        conn.close()
 
         # ترتيب حسب التاريخ تنازلياً
         all_movements.sort(key=lambda x: x[0], reverse=True)
@@ -150,15 +195,31 @@ class ItemMovementPage(tk.Frame, FilterMixin):
                 type_tag = "out_row"
                 qty_display = f"-{qty:,.2f}"
             elif ttype == "مرتجع إضافة":
-                # مرتجع إضافة يعني نقص في الرصيد (يعتبر صرف)
-                total_out += qty
+                total_out += qty  # مرتجع إضافة ينقص الرصيد
                 type_tag = "return_in_row"
                 qty_display = f"-{qty:,.2f} (مرتجع)"
             elif ttype == "مرتجع صرف":
-                # مرتجع صرف يعني زيادة في الرصيد (يعتبر إضافة)
-                total_in += qty
+                total_in += qty  # مرتجع صرف يزيد الرصيد
                 type_tag = "return_out_row"
                 qty_display = f"+{qty:,.2f} (مرتجع)"
+            elif ttype == "هالك":
+                total_out += qty
+                type_tag = "wastage_row"
+                qty_display = f"-{qty:,.2f} (هالك)"
+            elif ttype == "تسوية":
+                # التسوية قد تكون موجبة أو سالبة
+                if qty >= 0:
+                    total_in += qty
+                    type_tag = "adjustment_row"
+                    qty_display = f"+{qty:,.2f} (تسوية)"
+                else:
+                    total_out += abs(qty)
+                    type_tag = "adjustment_row"
+                    qty_display = f"{qty:,.2f} (تسوية)"  # تظهر سالبة
+            elif ttype == "تحويل":
+                total_out += qty  # التحويل ينقص من المخزن الرئيسي
+                type_tag = "transfer_row"
+                qty_display = f"-{qty:,.2f} (تحويل)"
             else:
                 type_tag = "even"
                 qty_display = f"{qty:,.2f}"
@@ -176,6 +237,7 @@ class ItemMovementPage(tk.Frame, FilterMixin):
                 tags=(base_tag, type_tag)
             )
 
+        # تحديث إحصائيات الوارد والمنصرف
         self.info_labels["in"].configure(text=f"{total_in:,.2f}")
         self.info_labels["out"].configure(text=f"{total_out:,.2f}")
 

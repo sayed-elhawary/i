@@ -21,7 +21,7 @@ from pages.expenses_page import ExpensesPage
 from pages.returns_page import ReturnsPage
 from auth import is_activated
 from styles import style_treeview
-from trial import check_trial_status, start_trial, get_trial_file
+from trial import check_trial_status, start_trial, get_trial_data
 
 try:
     from PIL import Image, ImageTk
@@ -42,37 +42,34 @@ class App(tk.Tk):
         self.title("نظام إدارة المخزون")
         self.configure(bg=COLORS["bg"])
         
-        # ---- هذه الدالة كانت مفقودة ----
         self._configure_window()
-        # ---------------------------------
-        
         style_treeview()
 
-        # ---- تحديد مجلد البيانات ----
+        # تحديد مجلد البيانات
         data_folder = initialize_data_folder(self)
         set_data_folder(data_folder)
 
-        # ---- تعيين أيقونة النافذة ----
+        # تعيين أيقونة النافذة
         self._set_window_icon()
 
         self.container = tk.Frame(self, bg=COLORS["bg"])
         self.container.pack(fill="both", expand=True)
         self.frames = {}
 
-        # ---- إنشاء قاعدة البيانات ----
+        # إنشاء قاعدة البيانات
         setup_database()
 
-        # ---- بدء النسخة التجريبية ----
-        if not os.path.exists(get_trial_file()):
+        # بدء النسخة التجريبية تلقائياً إذا لم تكن موجودة ولم يكن البرنامج مفعلاً
+        if not is_activated() and not get_trial_data():
             start_trial()
 
-        # ---- التحقق من العبث بالتاريخ ----
+        # التحقق من العبث بالتاريخ (للتجربة فقط)
         trial_status = check_trial_status()
         if trial_status.get("tampered", False):
             self.show_tamper_warning()
             return
 
-        # ---- التحقق من التفعيل ----
+        # التحقق من التفعيل (تشمل التجربة عبر is_activated)
         if is_activated():
             self.show_login()
         else:
